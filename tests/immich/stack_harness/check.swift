@@ -5,6 +5,7 @@ import Foundation
 private final class Fixture: URLProtocol {
     static var members: [String] = []
     static var writes = 0
+    static var missingStack = false
     static var denied = false
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -22,7 +23,8 @@ private final class Fixture: URLProtocol {
                 body = ["id": "s", "primaryAssetId": Fixture.members[0],
                         "assets": Fixture.members.map { ["id": $0] }]
             case ("GET", _) where url.path.hasPrefix("/api/assets/"):
-                body = ["id": id]
+                body = ["id": id, "ownerId": "owner", "stack": NSNull()]
+                if Fixture.missingStack { body["stack"] = nil }
                 if Fixture.members.contains(id) { body["stack"] = ["id": "s"] }
             case ("POST", "/api/stacks"):
                 var payload = request.httpBody ?? Data()
@@ -58,19 +60,35 @@ struct CheckStacks {
     static func main() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Fixture.self]
-        let client = ImmichClient(serverURL: URL(string: "https://fixture.invalid")!,
+        let client = ImmichClient(serverURL: URL(string: "https://\(UUID().uuidString).invalid")!,
                                   apiKey: "fixture", session: URLSession(configuration: config))
+        let source = UUID().uuidString
         func run(_ edit: String) async throws -> Bool {
-            try await client.stackPhoto(original: "original", edit: edit)
+            try await client.stackPhoto(source: source, original: "original", edit: edit)
         }
+        Fixture.missingStack = true
+        do {
+            _ = try await run("first")
+            fatalError("Missing stack information must not allow a write")
+        } catch { precondition(Fixture.writes == 0) }
+        Fixture.missingStack = false
         let first = try await run("first")
         let same = try await run("first")
+        do {
+            _ = try await client.stackPhoto(source: "different", original: "original", edit: "second")
+            fatalError("Merged unrelated edits")
+        } catch { precondition(Fixture.writes == 1) }
         let second = try await run("second")
         precondition(first && !same && second && Fixture.members == ["second", "first", "original"])
         Fixture.members.append("manual")
         do {
             _ = try await run("third")
             fatalError("Manual stack changed")
+        } catch { precondition(Fixture.writes == 2) }
+        Fixture.members.removeAll()
+        do {
+            _ = try await run("second")
+            fatalError("Recreated a manually removed stack")
         } catch { precondition(Fixture.writes == 2) }
         Fixture.denied = true
         do {

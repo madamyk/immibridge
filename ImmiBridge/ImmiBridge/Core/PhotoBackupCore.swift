@@ -1582,6 +1582,7 @@ public final class PhotoBackupExporter {
         var skipped = 0
         var errors = 0
 
+        var pendingEdits = PendingEdits()
         var wasPaused = false
         var pauseIndex: Int? = nil
 
@@ -1652,6 +1653,9 @@ public final class PhotoBackupExporter {
                 break
             }
 
+            if stackEnabled && asset.mediaType == .image && asset.hasAdjustments {
+                pendingEdits.begin(asset.localIdentifier)
+            }
             attempted += 1
 
             let created = usableCaptureDate(asset.creationDate, calendar: calendar)
@@ -2155,17 +2159,20 @@ public final class PhotoBackupExporter {
 
         if let pairs, let client = immichClient, !shouldStop() {
             for asset in filtered where asset.mediaType == .image && asset.hasAdjustments {
+                let source = asset.localIdentifier
                 if shouldStop() { break }
-                guard let pair = pairs.pair(for: asset.localIdentifier) else {
-                    progress(.message("Stack skipped: missing or identical original and edit IDs"))
+                guard let pair = pairs.pair(for: source) else {
+                    progress(.message("Stack skipped: ambiguous, missing or identical original and edit IDs"))
                     continue
                 }
                 do {
                     let created = try runSync {
-                        try await client.stackPhoto(original: pair.original, edit: pair.edit)
+                        try await client.stackPhoto(source: source, original: pair.original, edit: pair.edit)
                     }
+                    pendingEdits.finish(source)
                     if created { progress(.message("Immich: stacked photo with edit as primary")) }
                 } catch {
+                    if shouldStop() { break }
                     errors += 1
                     progress(.message("ERROR Stack: \(error.localizedDescription). Photos retained. Check asset.read, stack.read and stack.create."))
                     if (error as NSError).code == 403 { break }
@@ -2173,7 +2180,13 @@ public final class PhotoBackupExporter {
             }
         }
 
-        if !shouldCancel(),
+        if stackEnabled && runState() == .paused {
+            wasPaused = true
+            processedIds = pendingEdits.checkpoint(processedIds)
+            pauseIndex = processedIds.count
+        }
+
+        if !shouldStop(),
            let immichUpload = options.immichUpload,
            immichUpload.syncAlbums,
            let immichClient,
@@ -3563,7 +3576,22 @@ final class ImmichClient {
     private struct StackRef: Decodable { let id: String }
     private struct StackAsset: Decodable {
         let id: String
+        let ownerId: String
         let stack: StackRef?
+
+        enum CodingKeys: CodingKey { case id, ownerId, stack }
+        init(from decoder: Decoder) throws {
+            let data = try decoder.container(keyedBy: CodingKeys.self)
+            id = try data.decode(String.self, forKey: .id)
+            ownerId = try data.decode(String.self, forKey: .ownerId)
+            // An omitted field does not prove that the asset is unstacked.
+            stack = try data.decode(StackRef?.self, forKey: .stack)
+        }
+    }
+
+    private struct ManagedStack: Codable {
+        let sourceHash: String
+        let expected: EditStack
     }
     private struct StackDetail: Decodable {
         let id: String
@@ -3587,13 +3615,21 @@ final class ImmichClient {
         }
     }
 
-    func stackPhoto(original: String, edit: String) async throws -> Bool {
+    func stackPhoto(source: String, original: String, edit: String) async throws -> Bool {
         let a: StackAsset = try await requestJSON(method: "GET", path: "assets/\(original)", body: nil)
         let b: StackAsset = try await requestJSON(method: "GET", path: "assets/\(edit)", body: nil)
-        guard a.id == original, b.id == edit else { throw StackError.verification }
-        let key = "managedStack." + SHA256.hash(data: Data((apiBase.absoluteString + "|" + original).utf8))
-            .map { String(format: "%02x", $0) }.joined()
-        let managed = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(EditStack.self, from: $0) }
+        guard a.id == original, b.id == edit, a.ownerId == b.ownerId else { throw StackError.verification }
+        func digest(_ value: String) -> String {
+            SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        let key = "managedStack." + digest(apiBase.absoluteString + "|" + original)
+        let sourceHash = digest(a.ownerId + "|" + source)
+        var managed: EditStack?
+        if let data = UserDefaults.standard.data(forKey: key) {
+            guard let record = try? JSONDecoder().decode(ManagedStack.self, from: data),
+                  record.sourceHash == sourceHash else { throw StackError.conflict }
+            managed = record.expected
+        }
         var existing: EditStack?
         if let id = a.stack?.id { existing = try await readStack(id) }
         var supportsMerge = false
@@ -3607,10 +3643,13 @@ final class ImmichClient {
         case .create(let ids):
             let body = try JSONEncoder().encode(["assetIds": ids])
             let created: StackRef = try await requestJSON(method: "POST", path: "stacks", body: body)
-            let saved = try await readStack(created.id)
-            let expected = (existing?.members ?? [original]).union([edit])
-            guard saved.members == expected, saved.primary == edit else { throw StackError.verification }
-            UserDefaults.standard.set(try JSONEncoder().encode(saved), forKey: key)
+            // The server may finish indexing EXIF after POST. Save the exact expected
+            // membership first, but always read and compare it before any later merge.
+            let expected = EditStack(id: created.id, primary: edit,
+                                     members: (existing?.members ?? [original]).union([edit]))
+            let record = ManagedStack(sourceHash: sourceHash, expected: expected)
+            UserDefaults.standard.set(try JSONEncoder().encode(record), forKey: key)
+            guard try await readStack(created.id) == expected else { throw StackError.verification }
             return true
         }
     }
