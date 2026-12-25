@@ -55,8 +55,9 @@ public struct BackupSessionStats: Codable, Sendable {
 
 /// Persisted state for pause/resume functionality
 public struct BackupSessionState: Codable, Sendable {
-    /// Unique identifier for this session
+    /// Exclusive creation date boundary fixed at the start of an Older Than run.
     public var ageCutoff: Date?
+    /// Unique identifier for this session
     public var sessionId: String
 
     /// When the session started
@@ -952,8 +953,8 @@ public final class PhotoBackupExporter {
             throw PhotoBackupError.noOutputsSelected
         }
 
-        if options.ageCutoff != nil && options.backupMode == .mirror {
-            throw NSError(domain: "ImmiBridge", code: 400, userInfo: [NSLocalizedDescriptionKey: "Older Than is incompatible with Mirror."])
+        if options.backupMode == .mirror && (options.ageCutoff != nil || options.since != nil || options.until != nil) {
+            throw NSError(domain: "ImmiBridge", code: 400, userInfo: [NSLocalizedDescriptionKey: "Date filters are incompatible with Mirror."])
         }
         let auth = requestPhotosAuthorization()
         guard auth == .authorized || auth == .limited else {

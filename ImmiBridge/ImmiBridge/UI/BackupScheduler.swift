@@ -168,6 +168,8 @@ final class BackupScheduler: ObservableObject {
     // MARK: - Public Methods
 
     func bind(to viewModel: PhotoBackupViewModel) {
+        guard self.viewModel !== viewModel else { return }
+        cancellables.removeAll()
         self.viewModel = viewModel
 
         // Observe backup completion to reschedule and update lastBackupDate
@@ -176,7 +178,7 @@ final class BackupScheduler: ObservableObject {
             .dropFirst() // Skip initial value
             .sink { [weak self] isRunning in
                 guard let self = self else { return }
-                if !isRunning {
+                if !isRunning && self.viewModel?.completedBackup == true {
                     // Backup just finished
                     self.handleBackupCompleted()
                 }
@@ -300,8 +302,13 @@ final class BackupScheduler: ObservableObject {
             return
         }
 
-        // Schedule timer
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+        scheduleTimer(after: interval)
+    }
+
+    private func scheduleTimer(after delay: TimeInterval) {
+        timer?.invalidate()
+        nextBackupDate = Date().addingTimeInterval(delay)
+        timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.triggerScheduledBackup()
             }
@@ -365,10 +372,16 @@ final class BackupScheduler: ObservableObject {
     private func triggerScheduledBackup() {
         guard let viewModel = viewModel else { return }
 
-        // Don't trigger if already running
-        if viewModel.isRunning {
-            // Reschedule for later
-            reschedule()
+        guard scheduleType != .disabled else { return }
+        // Never call reschedule synchronously on an overdue interval.
+        guard viewModel.canStart else {
+            if viewModel.isRunning {
+                scheduleTimer(after: 60)
+            } else {
+                NotificationManager.shared.sendBackupSkipped(reason: "Check backup settings and date filters")
+                if scheduleType == .interval { scheduleTimer(after: 900) }
+                else { reschedule() }
+            }
             return
         }
 
@@ -382,13 +395,19 @@ final class BackupScheduler: ObservableObject {
             return
         }
 
-        // Trigger backup
-        NotificationManager.shared.sendBackupStarted()
-
         if viewModel.hasResumableSession {
             viewModel.resume()
         } else {
             viewModel.start()
+        }
+        if viewModel.isRunning {
+            NotificationManager.shared.sendBackupStarted()
+            // If interrupted, the run won't emit a completed-backup event.
+            // Keep the next schedule alive without marking this one complete.
+            if scheduleType == .interval { scheduleTimer(after: Double(intervalHours) * 3600) }
+            else { reschedule() }
+        } else {
+            scheduleTimer(after: 900)
         }
     }
 

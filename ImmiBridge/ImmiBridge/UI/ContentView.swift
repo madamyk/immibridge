@@ -388,13 +388,13 @@ private extension ContentView {
                             .pickerStyle(.segmented)
                             .disabled(model.isRunning)
 
-                            if model.dateMode == .older {
+                            if model.backupMode == .mirror {
+                                Text("Choose Smart or Full before filtering by date.").foregroundStyle(.orange)
+                            } else if model.dateMode == .older {
                                 Stepper("Older than \(model.olderThanDays) days", value: $model.olderThanDays, in: 1...3650)
                                     .disabled(model.isRunning)
-                                if model.backupMode == .mirror {
-                                    Text("Choose Smart or Full to use Older Than.").foregroundStyle(.orange)
-                                } else {
-                                    let cutoff = PhotoAge.cutoff(days: model.olderThanDays, now: Date())
+                                TimelineView(.periodic(from: .now, by: 60)) { context in
+                                    let cutoff = PhotoAge.cutoff(days: model.olderThanDays, now: context.date)
                                     Text("Taken before \(cutoff.formatted(date: .abbreviated, time: .omitted))")
                                 }
                             } else if model.dateMode == .recent {

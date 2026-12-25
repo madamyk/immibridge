@@ -289,7 +289,9 @@ final class PhotoBackupViewModel: ObservableObject {
         if let sd = defaults.object(forKey: "filterStartDate") as? Date {
             filterStartDate = sd
         }
-        if let ed = defaults.object(forKey: "filterEndDate") as? Date {
+        // Old releases persisted an ignored end date and always started on today.
+        if defaults.object(forKey: "photoDateMode") != nil,
+           let ed = defaults.object(forKey: "filterEndDate") as? Date {
             filterEndDate = ed
         }
         dateMode = defaults.string(forKey: "photoDateMode").flatMap(PhotoDateMode.init(rawValue:))
@@ -317,6 +319,8 @@ final class PhotoBackupViewModel: ObservableObject {
             immichDeviceId = id
         }
 
+        persistSelectionChanges()
+
         // Check if first run - show setup wizard if never completed
         if !defaults.bool(forKey: "hasCompletedSetupWizard") {
             shouldShowSetupWizard = true
@@ -333,6 +337,35 @@ final class PhotoBackupViewModel: ObservableObject {
                 managedTimeout.store(newValue)
             }
             .store(in: &cancellables)
+    }
+
+    // Subscribe only after restoring preferences. A user may quit before the first
+    // scheduled run, so saving the selection only in startWithSession is unsafe.
+    private func persistSelectionChanges() {
+        func save<T>(_ publisher: Published<T>.Publisher, _ key: String, _ encode: @escaping (T) -> Any = { $0 }) {
+            publisher.dropFirst().sink { [defaults] value in
+                defaults.set(encode(value), forKey: key)
+            }.store(in: &cancellables)
+        }
+        save($dateFilterEnabled, "dateFilterEnabled")
+        save($filterStartDate, "filterStartDate")
+        save($filterEndDate, "filterEndDate")
+        save($dateMode, "photoDateMode") { $0.rawValue }
+        save($olderThanDays, "olderThanDays")
+        save($relativeDaysBack, "relativeDaysBack")
+        save($albumSource, "albumSource") { $0.rawValue }
+        save($selectedAlbumIds, "selectedAlbumIds") { Array($0) }
+        save($sourceMode, "sourceMode") { $0.rawValue }
+        save($destinationMode, "destinationMode") { $0.rawValue }
+        save($backupMode, "backupMode") { $0.rawValue }
+        save($libraryScope, "libraryScope") { $0.rawValue }
+        save($includeHiddenPhotos, "includeHiddenPhotos")
+        save($includeAdjustmentData, "includeAdjustmentData")
+        save($mode, "mode") { $0.rawValue }
+        save($media, "media") { $0.rawValue }
+        save($immichUpdateChangedAssets, "immichUpdateChangedAssets")
+        defaults.set(dateMode.rawValue, forKey: "photoDateMode")
+        defaults.set(filterEndDate, forKey: "filterEndDate")
     }
 
     func completeSetupWizard() {
@@ -510,7 +543,7 @@ final class PhotoBackupViewModel: ObservableObject {
     }
 
     var canStart: Bool {
-        if ageFilterEnabled && backupMode == .mirror { return false }
+        if sourceMode != .files && dateFilterEnabled && backupMode == .mirror { return false }
         if isRunning { return false }
         if sourceMode == .photos || sourceMode == .both {
             if albumSource == .selectedAlbums, selectedAlbumIds.isEmpty { return false }
@@ -560,6 +593,7 @@ final class PhotoBackupViewModel: ObservableObject {
 
     /// Tracks if we're running metadata sync only (no uploads)
     private var metadataSyncOnlyMode: Bool = false
+    private(set) var completedBackup = false
 
     func start() {
         guard canStart else { return }
@@ -586,12 +620,14 @@ final class PhotoBackupViewModel: ObservableObject {
             return
         }
         clearSessionState()
+        dryRun = false
         metadataSyncOnlyMode = true
         startWithSession(nil)
     }
 
     private func startWithSession(_ session: BackupSessionState?) {
         guard canStart else { return }
+        completedBackup = false
         isRunning = true
         isPaused = false
         runState.store(.running)
@@ -976,12 +1012,16 @@ final class PhotoBackupViewModel: ObservableObject {
                             }
                         }
                     }
+                    self.completedBackup = !dryRunValue && !self.metadataSyncOnlyMode
+                        && !result.wasPaused && runStateRef.load() == .running
+                    self.dryRun = false
                     self.isRunning = false
                     self.isPaused = false
                     self.metadataSyncOnlyMode = false
                 }
             } catch {
                 await MainActor.run { [weakSelf] in
+                    weakSelf?.dryRun = false
                     weakSelf?.isRunning = false
                     weakSelf?.isPaused = false
                     weakSelf?.metadataSyncOnlyMode = false
@@ -1022,6 +1062,7 @@ final class PhotoBackupViewModel: ObservableObject {
             return
         }
         currentSessionState = session
+        dryRun = false
         startWithSession(session)
     }
 
