@@ -106,3 +106,17 @@ Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines
 ## License
 
 MIT License - see [LICENSE](LICENSE) for details.
+
+### Stack edited photos with originals
+
+Choose Photos, mode **Both**, destination **Immich** only and turn off **Replace**.
+Enable **Stack edited photos with originals** and grant the API key
+`asset.read`, `stack.read` and `stack.create` in addition to the usual upload permissions.
+Use a small test album first. Dry Run never changes stacks.
+
+A completed upload or duplicate check supplies the two image IDs. Live Photo motion
+files stay paired with the original. Existing independent copies can be grouped on
+a new run. On Immich 4, a further edit can become the cover if the last stack
+created by this app still matches the locally saved membership and cover.
+Unknown or modified groups are left alone. Check the log for conflicts and
+permission errors. A failed stack operation leaves both uploaded files in place.
