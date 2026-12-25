@@ -153,6 +153,10 @@ final class PhotoBackupViewModel: ObservableObject {
     @Published var immichConnectionErrorMessage: String = ""
     @Published var showLocalNetworkPermissionNeeded: Bool = false
     @Published var immichSyncAlbums: Bool = false
+    @Published var stackPhotoEdits = false
+    var canStackEdits: Bool {
+        sourceMode != .files && destinationMode == .immich && mode == .both && !immichUpdateChangedAssets
+    }
     @Published var immichUpdateChangedAssets: Bool = false
     @Published var immichSyncMetadata: Bool = true
     /// If true, overwrite existing Immich metadata; if false (default), only add missing metadata
@@ -262,6 +266,7 @@ final class PhotoBackupViewModel: ObservableObject {
             selectedAlbumIds = Set(ids)
         }
         immichSyncAlbums = defaults.bool(forKey: "immichSyncAlbums")
+        stackPhotoEdits = defaults.bool(forKey: "stackPhotoEdits")
         immichUpdateChangedAssets = defaults.bool(forKey: "immichUpdateChangedAssets")
 
         if let raw = defaults.string(forKey: "backupMode"),
@@ -640,6 +645,7 @@ final class PhotoBackupViewModel: ObservableObject {
         defaults.set(albumSource.rawValue, forKey: "albumSource")
         defaults.set(Array(selectedAlbumIds), forKey: "selectedAlbumIds")
         defaults.set(immichSyncAlbums, forKey: "immichSyncAlbums")
+        defaults.set(stackPhotoEdits, forKey: "stackPhotoEdits")
         defaults.set(immichUpdateChangedAssets, forKey: "immichUpdateChangedAssets")
         // Persist date filter settings
         // Ensure start <= end before persisting/using the values
@@ -688,7 +694,8 @@ final class PhotoBackupViewModel: ObservableObject {
         switch destinationMode {
         case .immich, .both:
             if let url = URL(string: immichServerURL) {
-                let needsPrecheck = immichSyncAlbums || immichUpdateChangedAssets
+                let stackEdits = canStackEdits && stackPhotoEdits && !metadataSyncOnlyMode
+                let needsPrecheck = immichSyncAlbums || immichUpdateChangedAssets || stackEdits
                 immichUpload = ImmichUploadOptions(
                     serverURL: url,
                     apiKey: immichApiKey,
@@ -701,7 +708,8 @@ final class PhotoBackupViewModel: ObservableObject {
                     updateChangedAssets: immichUpdateChangedAssets,
                     syncMetadata: immichSyncMetadata || metadataSyncOnlyMode,
                     metadataSyncOnly: metadataSyncOnlyMode,
-                    metadataOverwrite: immichMetadataOverwrite
+                    metadataOverwrite: immichMetadataOverwrite,
+                    stackPhotoEdits: stackEdits
                 )
             } else {
                 immichUpload = nil

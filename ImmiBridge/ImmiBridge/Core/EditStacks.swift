@@ -1,0 +1,45 @@
+import Foundation
+
+/// Scoped to a single Photos export and server. Only confirmed Immich IDs enter a pair.
+final class EditPairs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: [String: String] = [:]
+
+    func record(_ variant: String, _ id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        ids[variant] = id
+    }
+
+    func pair(for source: String) -> (original: String, edit: String)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let original = ids[source], let edit = ids[source + ":edited"], original != edit else { return nil }
+        return (original, edit)
+    }
+}
+
+struct EditStack: Codable, Equatable {
+    let id: String
+    let primary: String
+    let members: Set<String>
+
+    enum Decision: Equatable {
+        case create([String]), unchanged, conflict
+    }
+
+    static func plan(original: String, edit: String, existing: EditStack?,
+                     editStackID: String?, managed: EditStack?, supportsMerge: Bool) -> Decision {
+        guard original != edit else { return .conflict }
+        guard let existing else {
+            return editStackID == nil ? .create([edit, original]) : .conflict
+        }
+        guard existing.members.contains(original), existing.members.contains(existing.primary) else { return .conflict }
+        if existing.id == editStackID, existing.primary == edit,
+           existing.members == [original, edit] || existing == managed { return .unchanged }
+        guard supportsMerge, editStackID == nil, existing == managed,
+              !existing.members.contains(edit) else { return .conflict }
+        // Immich 4 merges the stack referenced by its current primary into the new one.
+        return .create([edit, existing.primary])
+    }
+}

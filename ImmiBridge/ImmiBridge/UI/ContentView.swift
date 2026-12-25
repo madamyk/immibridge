@@ -680,6 +680,11 @@ private extension ContentView {
                     .toggleStyle(.switch)
                     .disabled(model.isRunning)
 
+                Toggle("Stack edited photos with originals", isOn: $model.stackPhotoEdits)
+                    .toggleStyle(.switch)
+                    .disabled(model.isRunning || !model.canStackEdits)
+                    .help("Photos mode Both, Immich only, Replace off. Requires asset.read, stack.read and stack.create. Edits appear first.")
+
                 Toggle("Replace assets in Immich when edited/changed", isOn: $model.immichUpdateChangedAssets)
                     .toggleStyle(.switch)
                     .disabled(model.isRunning)

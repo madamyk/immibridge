@@ -361,6 +361,7 @@ public struct ImmichUploadOptions: Sendable {
     public var existBatchSize: Int
     public var maxInFlight: Int
     public var syncAlbums: Bool
+    public var stackPhotoEdits: Bool
     public var updateChangedAssets: Bool
     /// Sync metadata (location, favorites, etc.) for already-uploaded assets
     public var syncMetadata: Bool
@@ -384,7 +385,8 @@ public struct ImmichUploadOptions: Sendable {
         updateChangedAssets: Bool = false,
         syncMetadata: Bool = true,
         metadataSyncOnly: Bool = false,
-        metadataOverwrite: Bool = false
+        metadataOverwrite: Bool = false,
+        stackPhotoEdits: Bool = false
     ) {
         self.serverURL = serverURL
         self.apiKey = apiKey
@@ -401,6 +403,7 @@ public struct ImmichUploadOptions: Sendable {
         self.syncMetadata = syncMetadata
         self.metadataSyncOnly = metadataSyncOnly
         self.metadataOverwrite = metadataOverwrite
+        self.stackPhotoEdits = stackPhotoEdits
     }
 }
 
@@ -990,9 +993,15 @@ public final class PhotoBackupExporter {
         // populates the store on Immich v3, where the device-id search does not exist — without
         // it, metadata sync there can never resolve a single asset (see the v2-only recovery
         // note in the metadata phase).
+        let stackEnabled = options.immichUpload?.stackPhotoEdits == true && options.mode == .both
+            && options.immichUpload?.updateChangedAssets == false && options.folderExport == nil
+            && !options.dryRun && options.immichUpload?.metadataSyncOnly == false
+        let pairs = stackEnabled ? EditPairs() : nil
         let onAssetPersisted: (@Sendable (String, String) -> Void)?
-        if let store = assetMappingStore {
+        if assetMappingStore != nil || pairs != nil {
             onAssetPersisted = { deviceAssetId, immichAssetId in
+                pairs?.record(deviceAssetId, immichAssetId)
+                guard let store = assetMappingStore else { return }
                 // Only the unsuffixed deviceAssetId is a PHAsset localIdentifier; ":video",
                 // ":pairedVideo", ":adjustments" and ":edited" are sidecars of the same asset,
                 // and localIdentifiers themselves never contain a colon.
@@ -1744,7 +1753,7 @@ public final class PhotoBackupExporter {
                 }
 
                 if options.mode == .originals || options.mode == .both {
-                    let still = firstResource(.fullSizePhoto) ?? firstResource(.photo)
+                    let still = stackEnabled ? firstResource(.photo) ?? firstResource(.fullSizePhoto) : firstResource(.fullSizePhoto) ?? firstResource(.photo)
                     let video = firstResource(.fullSizeVideo) ?? firstResource(.video)
                     let paired = firstResource(.pairedVideo)
                     if paired != nil { ids.append(asset.localIdentifier + ":pairedVideo") }
@@ -1766,7 +1775,7 @@ public final class PhotoBackupExporter {
                     resources.first { $0.type == type }
                 }
 
-                let still = firstResource(.fullSizePhoto) ?? firstResource(.photo)
+                let still = stackEnabled ? firstResource(.photo) ?? firstResource(.fullSizePhoto) : firstResource(.fullSizePhoto) ?? firstResource(.photo)
                 let video = firstResource(.fullSizeVideo) ?? firstResource(.video)
                 let paired = firstResource(.pairedVideo)
                 let adjustments = options.includeAdjustmentData ? firstResource(.adjustmentData) : nil
@@ -2142,6 +2151,26 @@ public final class PhotoBackupExporter {
         // Only wait for Immich pipeline if not cancelled
         if !shouldCancel() {
             immichPipeline?.finishAndWait()
+        }
+
+        if let pairs, let client = immichClient, !shouldStop() {
+            for asset in filtered where asset.mediaType == .image && asset.hasAdjustments {
+                if shouldStop() { break }
+                guard let pair = pairs.pair(for: asset.localIdentifier) else {
+                    progress(.message("Stack skipped: missing or identical original and edit IDs"))
+                    continue
+                }
+                do {
+                    let created = try runSync {
+                        try await client.stackPhoto(original: pair.original, edit: pair.edit)
+                    }
+                    if created { progress(.message("Immich: stacked photo with edit as primary")) }
+                } catch {
+                    errors += 1
+                    progress(.message("ERROR Stack: \(error.localizedDescription). Photos retained. Check asset.read, stack.read and stack.create."))
+                    if (error as NSError).code == 403 { break }
+                }
+            }
         }
 
         if !shouldCancel(),
@@ -3529,6 +3558,61 @@ final class ImmichClient {
         var effectiveDateTimeOriginal: String? { dateTimeOriginal ?? exifInfo?.dateTimeOriginal }
         /// Prefer whichever archive representation the server actually sent.
         var effectiveIsArchived: Bool { isArchived ?? (visibility == "archive") }
+    }
+
+    private struct StackRef: Decodable { let id: String }
+    private struct StackAsset: Decodable {
+        let id: String
+        let stack: StackRef?
+    }
+    private struct StackDetail: Decodable {
+        let id: String
+        let primaryAssetId: String
+        let assets: [StackRef]
+    }
+
+    private func readStack(_ id: String) async throws -> EditStack {
+        let dto: StackDetail = try await requestJSON(method: "GET", path: "stacks/\(id)", body: nil)
+        guard dto.id == id else { throw StackError.verification }
+        return EditStack(id: id, primary: dto.primaryAssetId, members: Set(dto.assets.map(\.id)))
+    }
+
+    private enum StackError: LocalizedError {
+        case conflict, verification
+        var errorDescription: String? {
+            switch self {
+            case .conflict: return "Existing or manually changed stack left untouched"
+            case .verification: return "Could not verify stack membership or primary"
+            }
+        }
+    }
+
+    func stackPhoto(original: String, edit: String) async throws -> Bool {
+        let a: StackAsset = try await requestJSON(method: "GET", path: "assets/\(original)", body: nil)
+        let b: StackAsset = try await requestJSON(method: "GET", path: "assets/\(edit)", body: nil)
+        guard a.id == original, b.id == edit else { throw StackError.verification }
+        let key = "managedStack." + SHA256.hash(data: Data((apiBase.absoluteString + "|" + original).utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let managed = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(EditStack.self, from: $0) }
+        var existing: EditStack?
+        if let id = a.stack?.id { existing = try await readStack(id) }
+        var supportsMerge = false
+        if existing != nil, b.stack == nil, managed != nil {
+            supportsMerge = await probeServerMajor().major == 4
+        }
+        switch EditStack.plan(original: original, edit: edit, existing: existing,
+                              editStackID: b.stack?.id, managed: managed, supportsMerge: supportsMerge) {
+        case .unchanged: return false
+        case .conflict: throw StackError.conflict
+        case .create(let ids):
+            let body = try JSONEncoder().encode(["assetIds": ids])
+            let created: StackRef = try await requestJSON(method: "POST", path: "stacks", body: body)
+            let saved = try await readStack(created.id)
+            let expected = (existing?.members ?? [original]).union([edit])
+            guard saved.members == expected, saved.primary == edit else { throw StackError.verification }
+            UserDefaults.standard.set(try JSONEncoder().encode(saved), forKey: key)
+            return true
+        }
     }
 
     /// Fetch asset details from Immich
