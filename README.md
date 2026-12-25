@@ -106,3 +106,11 @@ Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines
 ## License
 
 MIT License - see [LICENSE](LICENSE) for details.
+
+### Rolling date filter for Photos
+
+Enable Date Range and select **Older Than X Days**. The default is 30.
+Each run includes photos taken strictly before local midnight X calendar days ago.
+A resumed run uses its saved cutoff. Files imported from folders are unaffected.
+Undated items are skipped and Mirror is unavailable while this filter is active.
+Run a Dry Run on a selected album before enabling a schedule.

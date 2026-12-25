@@ -292,7 +292,6 @@ final class PhotoBackupViewModel: ObservableObject {
         if let ed = defaults.object(forKey: "filterEndDate") as? Date {
             filterEndDate = ed
         }
-        filterEndDate = Date()  // Always default "To" to today
         dateMode = defaults.string(forKey: "photoDateMode").flatMap(PhotoDateMode.init(rawValue:))
             ?? (defaults.bool(forKey: "useRelativeDateRange") ? .recent : .custom)
         let savedAge = defaults.integer(forKey: "olderThanDays")
@@ -563,6 +562,8 @@ final class PhotoBackupViewModel: ObservableObject {
     private var metadataSyncOnlyMode: Bool = false
 
     func start() {
+        guard canStart else { return }
+        dryRun = false
         // Clear any old session when starting fresh
         clearSessionState()
         metadataSyncOnlyMode = false
@@ -570,6 +571,7 @@ final class PhotoBackupViewModel: ObservableObject {
     }
 
     func startDryRun() {
+        guard canStart else { return }
         // Do not clear any resumable session state; this is a plan-only preview.
         dryRun = true
         metadataSyncOnlyMode = false
@@ -677,7 +679,7 @@ final class PhotoBackupViewModel: ObservableObject {
             lastUpdatedAt: Date(),
             configSnapshot: configSnapshot
         )
-        if session == nil && ageFilterEnabled {
+        if sessionToUse.ageCutoff == nil && ageFilterEnabled {
             sessionToUse.ageCutoff = PhotoAge.cutoff(days: olderThanDays, now: sessionToUse.startedAt)
         }
         let cutoff = sessionToUse.ageCutoff
