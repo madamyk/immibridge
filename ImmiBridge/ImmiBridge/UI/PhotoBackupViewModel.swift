@@ -153,7 +153,9 @@ final class PhotoBackupViewModel: ObservableObject {
     @Published var immichConnectionErrorMessage: String = ""
     @Published var showLocalNetworkPermissionNeeded: Bool = false
     @Published var immichSyncAlbums: Bool = false
-    @Published var stackPhotoEdits = false
+    @Published var stackPhotoEdits = false {
+        didSet { defaults.set(stackPhotoEdits, forKey: "stackPhotoEdits") }
+    }
     var canStackEdits: Bool {
         sourceMode != .files && destinationMode == .immich && mode == .both && !immichUpdateChangedAssets
     }

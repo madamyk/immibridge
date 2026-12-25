@@ -3,12 +3,14 @@ import Testing
 
 @Test func stackMembership() {
     let ids = EditPairs()
-    ids.record("a:pairedVideo", "movie")
     ids.record("a:edited", "edit")
     #expect(ids.pair(for: "a") == nil)
     ids.record("a", "original")
     #expect(ids.pair(for: "a")?.original == "original")
     #expect(ids.pair(for: "a")?.edit == "edit")
+    #expect(ids.pair(for: "a", live: true) == nil)
+    ids.record("a:pairedVideo", "movie")
+    #expect(ids.pair(for: "a", live: true)?.motion == "movie")
     ids.record("b", "original")
     ids.record("b:edited", "another")
     #expect(ids.pair(for: "a") == nil)

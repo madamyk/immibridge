@@ -11,6 +11,10 @@ final class EditPairs: @unchecked Sendable {
     func record(_ variant: String, _ id: String) {
         lock.lock()
         defer { lock.unlock() }
+        if variant.hasSuffix(":pairedVideo") {
+            ids[variant] = id
+            return
+        }
         guard !variant.contains(":") || variant.hasSuffix(":edited") else { return }
         let source = String(variant.prefix { $0 != ":" })
         if let previous = owners[id], previous != source {
@@ -21,12 +25,14 @@ final class EditPairs: @unchecked Sendable {
         ids[variant] = id
     }
 
-    func pair(for source: String) -> (original: String, edit: String)? {
+    func pair(for source: String, live: Bool = false) -> (original: String, edit: String, motion: String?)? {
         lock.lock()
         defer { lock.unlock() }
         guard let original = ids[source], let edit = ids[source + ":edited"], original != edit,
               !ambiguous.contains(original), !ambiguous.contains(edit) else { return nil }
-        return (original, edit)
+        let motion = ids[source + ":pairedVideo"]
+        guard !live || motion != nil else { return nil }
+        return (original, edit, motion)
     }
 }
 

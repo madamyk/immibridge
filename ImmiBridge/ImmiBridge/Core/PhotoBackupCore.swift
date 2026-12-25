@@ -2161,13 +2161,13 @@ public final class PhotoBackupExporter {
             for asset in filtered where asset.mediaType == .image && asset.hasAdjustments {
                 let source = asset.localIdentifier
                 if shouldStop() { break }
-                guard let pair = pairs.pair(for: source) else {
-                    progress(.message("Stack skipped: ambiguous, missing or identical original and edit IDs"))
+                guard let pair = pairs.pair(for: source, live: asset.mediaSubtypes.contains(.photoLive)) else {
+                    progress(.message("Stack skipped: missing, ambiguous or identical media IDs (including Live Photo motion)"))
                     continue
                 }
                 do {
                     let created = try runSync {
-                        try await client.stackPhoto(source: source, original: pair.original, edit: pair.edit)
+                        try await client.stackPhoto(source: source, original: pair.original, edit: pair.edit, motion: pair.motion)
                     }
                     pendingEdits.finish(source)
                     if created { progress(.message("Immich: stacked photo with edit as primary")) }
@@ -3577,12 +3577,14 @@ final class ImmichClient {
     private struct StackAsset: Decodable {
         let id: String
         let ownerId: String
+        let livePhotoVideoId: String?
         let stack: StackRef?
 
-        enum CodingKeys: CodingKey { case id, ownerId, stack }
+        enum CodingKeys: CodingKey { case id, ownerId, stack, livePhotoVideoId }
         init(from decoder: Decoder) throws {
             let data = try decoder.container(keyedBy: CodingKeys.self)
             id = try data.decode(String.self, forKey: .id)
+            livePhotoVideoId = try data.decodeIfPresent(String.self, forKey: .livePhotoVideoId)
             ownerId = try data.decode(String.self, forKey: .ownerId)
             // An omitted field does not prove that the asset is unstacked.
             stack = try data.decode(StackRef?.self, forKey: .stack)
@@ -3606,19 +3608,23 @@ final class ImmichClient {
     }
 
     private enum StackError: LocalizedError {
-        case conflict, verification
+        case conflict, verification, motion
         var errorDescription: String? {
             switch self {
+            case .motion: return "Live Photo pairing is missing or different. Retry after metadata processing."
             case .conflict: return "Existing or manually changed stack left untouched"
             case .verification: return "Could not verify stack membership or primary"
             }
         }
     }
 
-    func stackPhoto(source: String, original: String, edit: String) async throws -> Bool {
+    func stackPhoto(source: String, original: String, edit: String, motion: String? = nil) async throws -> Bool {
         let a: StackAsset = try await requestJSON(method: "GET", path: "assets/\(original)", body: nil)
         let b: StackAsset = try await requestJSON(method: "GET", path: "assets/\(edit)", body: nil)
         guard a.id == original, b.id == edit, a.ownerId == b.ownerId else { throw StackError.verification }
+        guard a.livePhotoVideoId == motion, b.livePhotoVideoId == nil || b.livePhotoVideoId == motion else {
+            throw StackError.motion
+        }
         func digest(_ value: String) -> String {
             SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
         }

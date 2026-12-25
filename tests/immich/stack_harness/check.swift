@@ -72,6 +72,10 @@ struct CheckStacks {
             fatalError("Missing stack information must not allow a write")
         } catch { precondition(Fixture.writes == 0) }
         Fixture.missingStack = false
+        do {
+            _ = try await client.stackPhoto(source: source, original: "original", edit: "first", motion: "mov")
+            fatalError("Missing Live Photo pairing must not allow a write")
+        } catch { precondition(Fixture.writes == 0) }
         let first = try await run("first")
         let same = try await run("first")
         do {
