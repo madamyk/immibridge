@@ -140,7 +140,9 @@ final class PhotoBackupViewModel: ObservableObject {
     @Published var dateFilterEnabled: Bool = false
     @Published var filterStartDate: Date = Calendar.current.date(byAdding: .year, value: -1, to: Date()) ?? Date()
     @Published var filterEndDate: Date = Date()
-    @Published var useRelativeDateRange: Bool = false
+    @Published var dateMode: PhotoDateMode = .custom
+    @Published var olderThanDays = 30
+    var ageFilterEnabled: Bool { sourceMode != .files && dateFilterEnabled && dateMode == .older }
     @Published var relativeDaysBack: Int = 30
 
     @Published var immichServerURL: String = ""
@@ -291,7 +293,10 @@ final class PhotoBackupViewModel: ObservableObject {
             filterEndDate = ed
         }
         filterEndDate = Date()  // Always default "To" to today
-        useRelativeDateRange = defaults.bool(forKey: "useRelativeDateRange")
+        dateMode = defaults.string(forKey: "photoDateMode").flatMap(PhotoDateMode.init(rawValue:))
+            ?? (defaults.bool(forKey: "useRelativeDateRange") ? .recent : .custom)
+        let savedAge = defaults.integer(forKey: "olderThanDays")
+        if (1...3650).contains(savedAge) { olderThanDays = savedAge }
         if let days = defaults.object(forKey: "relativeDaysBack") as? Int, days > 0 {
             relativeDaysBack = days
         }
@@ -506,6 +511,7 @@ final class PhotoBackupViewModel: ObservableObject {
     }
 
     var canStart: Bool {
+        if ageFilterEnabled && backupMode == .mirror { return false }
         if isRunning { return false }
         if sourceMode == .photos || sourceMode == .both {
             if albumSource == .selectedAlbums, selectedAlbumIds.isEmpty { return false }
@@ -647,7 +653,8 @@ final class PhotoBackupViewModel: ObservableObject {
         defaults.set(dateFilterEnabled, forKey: "dateFilterEnabled")
         defaults.set(filterStartDate, forKey: "filterStartDate")
         defaults.set(filterEndDate, forKey: "filterEndDate")
-        defaults.set(useRelativeDateRange, forKey: "useRelativeDateRange")
+        defaults.set(dateMode.rawValue, forKey: "photoDateMode")
+        defaults.set(olderThanDays, forKey: "olderThanDays")
         defaults.set(relativeDaysBack, forKey: "relativeDaysBack")
         keychain.set(immichApiKey, account: "immichApiKey")
 
@@ -664,12 +671,16 @@ final class PhotoBackupViewModel: ObservableObject {
         )
 
         // Create or use existing session
-        let sessionToUse = session ?? BackupSessionState(
+        var sessionToUse = session ?? BackupSessionState(
             sessionId: UUID().uuidString,
             startedAt: Date(),
             lastUpdatedAt: Date(),
             configSnapshot: configSnapshot
         )
+        if session == nil && ageFilterEnabled {
+            sessionToUse.ageCutoff = PhotoAge.cutoff(days: olderThanDays, now: sessionToUse.startedAt)
+        }
+        let cutoff = sessionToUse.ageCutoff
         currentSessionState = sessionToUse
 
         let folderExport: FolderExportOptions?
@@ -729,7 +740,7 @@ final class PhotoBackupViewModel: ObservableObject {
         }()
         let computedStartDate: Date
         let computedEndDate: Date
-        if useRelativeDateRange {
+        if dateMode == .recent {
             computedEndDate = Date()
             computedStartDate = Calendar.current.date(byAdding: .day, value: -relativeDaysBack, to: computedEndDate) ?? computedEndDate
         } else {
@@ -747,8 +758,9 @@ final class PhotoBackupViewModel: ObservableObject {
             sortOrder: sortOrder,
             limit: limit,
             dryRun: dryRun,
-            since: dateFilterEnabled ? Calendar.current.startOfDay(for: computedStartDate) : nil,
-            until: dateFilterEnabled ? Calendar.current.date(byAdding: DateComponents(day: 1, second: -1), to: Calendar.current.startOfDay(for: computedEndDate)) : nil,
+            since: dateFilterEnabled && cutoff == nil && dateMode != .older ? Calendar.current.startOfDay(for: computedStartDate) : nil,
+            until: dateFilterEnabled && cutoff == nil && dateMode != .older ? Calendar.current.date(byAdding: DateComponents(day: 1, second: -1), to: Calendar.current.startOfDay(for: computedEndDate)) : nil,
+            ageCutoff: cutoff,
             albumScope: albumScope,
             libraryScope: libraryScope.coreValue,
             includeAdjustmentData: includeAdjustmentData,

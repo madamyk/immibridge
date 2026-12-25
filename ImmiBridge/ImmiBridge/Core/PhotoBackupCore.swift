@@ -56,6 +56,7 @@ public struct BackupSessionStats: Codable, Sendable {
 /// Persisted state for pause/resume functionality
 public struct BackupSessionState: Codable, Sendable {
     /// Unique identifier for this session
+    public var ageCutoff: Date?
     public var sessionId: String
 
     /// When the session started
@@ -461,6 +462,7 @@ public struct PhotoBackupOptions: Sendable {
     public var limit: Int?
     public var dryRun: Bool
     public var since: Date?
+    public var ageCutoff: Date?
     public var until: Date?
     public var albumScope: AlbumScope
     public var libraryScope: LibraryScope
@@ -489,6 +491,7 @@ public struct PhotoBackupOptions: Sendable {
         dryRun: Bool = false,
         since: Date? = nil,
         until: Date? = nil,
+        ageCutoff: Date? = nil,
         albumScope: AlbumScope = .allPhotos,
         libraryScope: LibraryScope = .personalOnly,
         includeAdjustmentData: Bool = true,
@@ -514,6 +517,7 @@ public struct PhotoBackupOptions: Sendable {
         self.dryRun = dryRun
         self.since = since
         self.until = until
+        self.ageCutoff = ageCutoff
         self.albumScope = albumScope
         self.libraryScope = libraryScope
         self.includeAdjustmentData = includeAdjustmentData
@@ -948,6 +952,9 @@ public final class PhotoBackupExporter {
             throw PhotoBackupError.noOutputsSelected
         }
 
+        if options.ageCutoff != nil && options.backupMode == .mirror {
+            throw NSError(domain: "ImmiBridge", code: 400, userInfo: [NSLocalizedDescriptionKey: "Older Than is incompatible with Mirror."])
+        }
         let auth = requestPhotosAuthorization()
         guard auth == .authorized || auth == .limited else {
             throw PhotoBackupError.photosPermissionNotGranted(status: auth)
@@ -1062,9 +1069,17 @@ public final class PhotoBackupExporter {
 
         progress(.scanning)
 
+        var warnedAboutMissingDate = false
         func assetPassesFilters(_ asset: PHAsset) -> Bool {
             let created = asset.creationDate
             if !options.includeHiddenPhotos && asset.isHidden { return false }
+            if let cutoff = options.ageCutoff {
+                if created == nil && !warnedAboutMissingDate {
+                    progress(.message("Skipping items without a creation date while Older Than is enabled."))
+                    warnedAboutMissingDate = true
+                }
+                guard PhotoAge.matches(created, before: cutoff) else { return false }
+            }
             if let since = options.since, let created = created, created < since { return false }
             if let until = options.until, let created = created, created > until { return false }
             switch options.media {

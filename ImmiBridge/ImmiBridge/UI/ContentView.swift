@@ -380,14 +380,24 @@ private extension ContentView {
                             .disabled(model.isRunning)
 
                         if model.dateFilterEnabled {
-                            Picker("Mode", selection: $model.useRelativeDateRange) {
-                                Text("Custom Range").tag(false)
-                                Text("Last X Days").tag(true)
+                            Picker("Mode", selection: $model.dateMode) {
+                                Text("Custom Range").tag(PhotoDateMode.custom)
+                                Text("Last X Days").tag(PhotoDateMode.recent)
+                                Text("Older Than X Days").tag(PhotoDateMode.older)
                             }
                             .pickerStyle(.segmented)
                             .disabled(model.isRunning)
 
-                            if model.useRelativeDateRange {
+                            if model.dateMode == .older {
+                                Stepper("Older than \(model.olderThanDays) days", value: $model.olderThanDays, in: 1...3650)
+                                    .disabled(model.isRunning)
+                                if model.backupMode == .mirror {
+                                    Text("Choose Smart or Full to use Older Than.").foregroundStyle(.orange)
+                                } else {
+                                    let cutoff = PhotoAge.cutoff(days: model.olderThanDays, now: Date())
+                                    Text("Taken before \(cutoff.formatted(date: .abbreviated, time: .omitted))")
+                                }
+                            } else if model.dateMode == .recent {
                                 Stepper("Last \(model.relativeDaysBack) days", value: $model.relativeDaysBack, in: 1...3650)
                                     .disabled(model.isRunning)
                             } else {
